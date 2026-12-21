@@ -1,0 +1,19 @@
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font: var(--type-body)/var(--leading-body) var(--font-ui);
+}
+
+form { display: grid; gap: var(--space-3); }
+label { display: grid; gap: var(--space-1); font-weight: 600; }
+
+input, textarea, select, button {
+  font: inherit;
+  color: inherit;
+}
+
+button { cursor: pointer; }
+:focus-visible { outline: var(--focus-width) solid var(--focus); outline-offset: var(--focus-offset); }
