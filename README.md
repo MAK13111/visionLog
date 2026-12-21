@@ -4,7 +4,7 @@ Customers verify their email, submit a request with one camera reference photo, 
 
 ## Run locally
 
-Use Node.js 22 or later, npm, and a MongoDB database. Copy `server/.env.example` to `server/.env` and configure the settings below. Run `npm ci` in both `server/` and `client/`. Start the server with `npm run dev` and the client with `npm start`. Open the localhost address printed by the frontend. If the backend already uses port 3000, accept the frontend’s alternate port. The API health endpoint is `http://localhost:<server-port>/api/health`.
+Use Node.js 22 or later, npm, and a MongoDB database. Copy `server/.env.example` to `server/.env` and configure the settings below. Run `npm ci` in both `server/` and `client/`. Start both together from the root directory with `npm run dev` (or separately with `npm run dev` in `server/` and `npm start` in `client/`). Open the localhost address printed by the frontend. If the backend already uses port 3000, accept the frontend’s alternate port. The API health endpoint is `http://localhost:<server-port>/api/health`.
 
 With `npm run dev`, new customers sign in immediately after registering. The API binds to `127.0.0.1` in this mode. Set `REQUIRE_EMAIL_VERIFICATION=true` in `server/.env` to exercise the normal verification flow locally. Production requires verified accounts, so use a separate development database for temporary accounts.
 

@@ -1,10 +1,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const { resetTestEnv } = require('./helpers/env');
 const app = require('../app');
 const { Account, Challenge, Session } = require('../models/account');
 
 test('new local customers sign in directly and local credentials stay in development', async t => {
+  const prevArgvLen = process.argv.length;
+  t.after(() => {
+    process.argv.length = prevArgvLen;
+    resetTestEnv();
+  });
   process.argv.push('--local-registration');
   process.env.NODE_ENV = 'development';
   process.env.REQUIRE_EMAIL_VERIFICATION = 'false';

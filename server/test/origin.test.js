@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+require('./helpers/env');
 
 process.env.CLIENT_ORIGINS = 'https://portal.example.test';
 process.env.TRUST_PROXY_HOPS = '';

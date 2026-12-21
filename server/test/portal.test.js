@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { createHash } = require('node:crypto');
+require('./helpers/env');
 const app = require('../app');
 const { Session } = require('../models/account');
 const { Project } = require('../models/project');

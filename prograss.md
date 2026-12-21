@@ -39,6 +39,16 @@ Source: [Statement of Work](docs/SOW.md). Start each task from this progress fil
 
 - [x] Apply [UI_v1](changes/UI_v1.png) to the customer landing page. Use the compact split hero, cyan-accented panels, six use-case cards, and the paired setup and project actions. Keep the existing light/dark switch, autoplaying CCTV compilation, and left-to-right ARobiX Solutions image gallery.
 
+- [x] Add automated backend tests (`node --test`, Supertest, `mongodb-memory-server`), frontend tests (Jest + React Testing Library), ESLint/build scripts, strict test isolation (skip `.env` loading when `NODE_ENV=test`, fail immediately on non-local DB connections and unmocked network requests), and GitHub Actions CI (`.github/workflows/ci.yml` using `actions/checkout@v7`, `actions/setup-node@v7`, Node 24).
+
+## Known findings for later (not fixed yet)
+
+1. **`PATCH /api/projects/:id/stage` returns `409` instead of `404` for a missing project** (`server/routes/projects.js`): `findOneAndUpdate` filters on both `_id` and `stage: previousStage`, so a nonexistent valid ObjectId cannot be distinguished from a stale stage conflict.
+2. **`GET /api/projects/:id/camera/view` does not catch `unseal()` failures** (`server/routes/cameras.js`): corrupted credentials or a rotated `CAMERA_ENCRYPTION_KEY` fall through to the generic `500` handler.
+3. **`POST /api/auth/verify` increments `attempts` before validating `password` in `initial` mode** (`server/routes/auth.js`): a weak password consumes a verification attempt even when the code is valid.
+4. **`AdminAccess` does not display `App`'s `error` banner** (`client/src/App.js`): if `/auth/session` fails with a non-401 error on `/admin` while signed out, the error message is hidden.
+5. **Other minor notes**: `jsonwebtoken` in `server/package.json` appears unused; Mongoose warns that the `new` option on `findOneAndUpdate()` is deprecated (use `returnDocument: 'after'`).
+
 ## Next task
 
 Run the end-to-end acceptance checks with a dedicated MongoDB database, a verified Resend sender, authorized test inboxes, FFmpeg, and approved RTSP/RTSPS test cameras. Setup is documented in [README.md](README.md).
@@ -55,6 +65,11 @@ Files are in `client/public/demo/`. The built-in image generator was prompted fo
 The built-in image generator also created `people-monitored-area.jpg` from a prompt for a worker crossing a marked production aisle, and `vehicle-entry-gate.jpg` from a prompt for a car passing an open gate barrier. Both use illustrative detection boxes.
 
 ## Verification log
+
+- Automated tests and CI verified on Node `v24.24.0` (`npm 11.21.3`):
+  - Backend: `npm ci`, `npm run lint` (0 errors), `node node_modules/mongodb-memory-server/postinstall.js`, `npm test` (42/42 passed, 0 skipped; 91.53% line / 89.97% branch / 91.30% function coverage via `npm run test:coverage`), and `npm run build` (syntax check passed for 28 files).
+  - Frontend: `npm ci` (on the committed lockfile), `npm run lint` (0 errors), `npm test -- --watchAll=false --runInBand` (11/11 suites, 31/31 tests passed; 87.50% line / 89.05% branch / 91.15% function coverage via `npm run test:coverage`), and `CI=true npm run build` (compiled cleanly with 0 lint/CRA warnings; only Node 24's internal `[DEP0176] fs.F_OK` deprecation from `react-scripts`).
+  - Added `.github/workflows/ci.yml` with separate `backend` and `frontend` jobs on `push` to `main` and `pull_request` using dummy env vars and no deployment steps.
 
 - UI_v1 passed all seven client tests and the production build. The served build included the gallery animation, all five image files, and MP4 byte-range support. The checked landing text pairs met contrast targets in both themes. Chrome still failed during GPU initialization, which prevented a live visual and playback check.
 
