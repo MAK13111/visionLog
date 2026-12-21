@@ -41,6 +41,8 @@ Source: [Statement of Work](docs/SOW.md). Start each task from this progress fil
 
 - [x] Add automated backend tests (`node --test`, Supertest, `mongodb-memory-server`), frontend tests (Jest + React Testing Library), ESLint/build scripts, strict test isolation (skip `.env` loading when `NODE_ENV=test`, fail immediately on non-local DB connections and unmocked network requests), and GitHub Actions CI (`.github/workflows/ci.yml` using `actions/checkout@v7`, `actions/setup-node@v7`, Node 24).
 
+- [x] Temporarily remove email verification code flow (`POST /api/auth/code`, `POST /api/auth/verify`, and the verification code UI). Add direct registration (`POST /api/auth/register`) and username/password reset by email (`POST /api/auth/reset`, form fields: `Email address`, `New username`, `New password`). Resets invalidate existing customer sessions and sign into a new session. **Security warning:** restore email verification before exposing real customer accounts in production — without verification, anyone who knows an account's email can reset its credentials.
+
 ## Known findings for later (not fixed yet)
 
 1. **`PATCH /api/projects/:id/stage` returns `409` instead of `404` for a missing project** (`server/routes/projects.js`): `findOneAndUpdate` filters on both `_id` and `stage: previousStage`, so a nonexistent valid ObjectId cannot be distinguished from a stale stage conflict.

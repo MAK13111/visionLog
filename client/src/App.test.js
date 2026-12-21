@@ -49,7 +49,7 @@ test('shows demonstration media and a customer-only login', async () => {
   expect(screen.getByRole('heading', { name: 'Log in' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Sign in Create account' })).toHaveAttribute('aria-pressed', 'false');
   expect(screen.getByRole('button', { name: 'Log in Existing account' })).toHaveAttribute('aria-pressed', 'true');
-  expect(screen.getByRole('button', { name: 'Set up a password for an existing profile' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Reset username and password' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /staff|admin/i })).not.toBeInTheDocument();
   const panel = screen.getByRole('region', { name: 'Log in' });
   fireEvent.click(screen.getByRole('button', { name: 'Sign in Create account' }));
@@ -110,7 +110,7 @@ test('keeps the chosen theme when the app is reopened', async () => {
 });
 
 test.each([
-  ['Get Started', 'Create account', 'code'],
+  ['Get Started', 'Create account', 'register'],
   ['Login', 'Log in', 'login'],
 ])('returns to the landing page after %s and shows the customer profile', async (link, submit, endpoint) => {
   const account = { role: 'customer', username: 'local' };
@@ -121,7 +121,7 @@ test.each([
   render(<App />);
   fireEvent.click(screen.getByRole('link', { name: link }));
   fireEvent.change(await screen.findByLabelText('Username'), { target: { value: account.username } });
-  if (endpoint === 'code') {
+  if (endpoint === 'register') {
     fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'local@example.test' } });
     fireEvent.change(screen.getByLabelText('Mobile number'), { target: { value: '+12025550123' } });
   }

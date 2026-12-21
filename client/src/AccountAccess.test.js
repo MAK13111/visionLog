@@ -26,12 +26,11 @@ test('handles login success and error state', async () => {
   await waitFor(() => expect(onSignIn).toHaveBeenCalledWith({ role: 'customer', username: 'alice' }));
 });
 
-test('handles register -> email verification challenge -> verify -> reset challenge', async () => {
+test('registers directly without email verification code', async () => {
   const onSignIn = jest.fn();
-  global.fetch = jest.fn()
-    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ challengeId: 'c'.repeat(48) }) })
-    .mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({ error: 'That code is invalid or expired.' }) })
-    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ role: 'customer', username: 'bob' }) });
+  global.fetch = jest.fn().mockResolvedValueOnce({
+    ok: true, status: 200, json: async () => ({ role: 'customer', username: 'bob' }),
+  });
 
   render(<AccountAccess initialMode="register" onSignIn={onSignIn} />);
   fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'bob@example.test' } });
@@ -40,44 +39,47 @@ test('handles register -> email verification challenge -> verify -> reset challe
   fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'bob-password' } });
   fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
 
-  expect(await screen.findByRole('heading', { name: 'Verify your email' })).toBeInTheDocument();
-  expect(screen.getByText('bob@example.test')).toBeInTheDocument();
-
-  const codeInput = screen.getByLabelText('Verification code');
-  expect(codeInput).toHaveAttribute('pattern', '[0-9]{6}');
-  fireEvent.change(codeInput, { target: { value: '123456' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Verify email' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('That code is invalid or expired.');
-
-  fireEvent.click(screen.getByRole('button', { name: 'Verify email' }));
   await waitFor(() => expect(onSignIn).toHaveBeenCalledWith({ role: 'customer', username: 'bob' }));
-
-  expect(global.fetch).toHaveBeenLastCalledWith('/api/auth/verify', expect.objectContaining({
+  expect(screen.queryByText(/Verify your email/i)).toBeNull();
+  expect(global.fetch).toHaveBeenCalledWith('/api/auth/register', expect.objectContaining({
     method: 'POST',
-    body: JSON.stringify({ code: '123456', challengeId: 'c'.repeat(48) }),
+    body: JSON.stringify({
+      email: 'bob@example.test',
+      mobile: '+12025550123',
+      username: 'bob',
+      password: 'bob-password',
+    }),
   }));
 });
 
-test('supports initial password setup and requesting a new code', async () => {
+test('opens reset username and password form, shows errors, and submits reset', async () => {
   const onSignIn = jest.fn();
-  global.fetch = jest.fn().mockResolvedValueOnce({
-    ok: true, status: 200, json: async () => ({ challengeId: 'd'.repeat(48) }),
-  });
+  global.fetch = jest.fn()
+    .mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({ error: 'No account was found for that email address.' }) })
+    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ role: 'customer', username: 'newbob' }) });
 
   render(<AccountAccess onSignIn={onSignIn} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Set up a password for an existing profile' }));
-  expect(screen.getByRole('heading', { name: 'Set up a password' })).toBeInTheDocument();
-  expect(screen.queryByLabelText('Password')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Reset username and password' }));
+  expect(screen.getByRole('heading', { name: 'Reset username and password' })).toBeInTheDocument();
 
-  fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'preset@example.test' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send verification code' }));
+  fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'bob@example.test' } });
+  fireEvent.change(screen.getByLabelText('New username'), { target: { value: 'newbob' } });
+  fireEvent.change(screen.getByLabelText('New password'), { target: { value: 'new-strong-password' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Reset username and password' }));
 
-  expect(await screen.findByRole('heading', { name: 'Verify your email' })).toBeInTheDocument();
-  expect(screen.getByLabelText('Password')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Verify and set password' })).toBeInTheDocument();
+  expect(await screen.findByRole('alert')).toHaveTextContent('No account was found for that email address.');
 
-  fireEvent.click(screen.getByRole('button', { name: 'Request a new code' }));
-  expect(screen.getByRole('heading', { name: 'Set up a password' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Reset username and password' }));
+  await waitFor(() => expect(onSignIn).toHaveBeenCalledWith({ role: 'customer', username: 'newbob' }));
+
+  expect(global.fetch).toHaveBeenLastCalledWith('/api/auth/reset', expect.objectContaining({
+    method: 'POST',
+    body: JSON.stringify({
+      email: 'bob@example.test',
+      username: 'newbob',
+      password: 'new-strong-password',
+    }),
+  }));
 });
 
 test('disables submit button while request is in flight', async () => {

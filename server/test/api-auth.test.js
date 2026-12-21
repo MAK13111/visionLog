@@ -3,26 +3,20 @@ const assert = require('node:assert/strict');
 const request = require('supertest');
 const bcrypt = require('bcryptjs');
 const { resetTestEnv } = require('./helpers/env');
+process.env.TRUST_PROXY_HOPS = '1';
 const { connectMemoryDb, clearMemoryDb, disconnectMemoryDb } = require('./helpers/db');
-const { Account, Challenge, Session } = require('../models/account');
+const { Account, Session } = require('../models/account');
 const app = require('../app');
+
+let nextIpOctet = 1;
+const postAs = (ip, path, body) => request(app).post(path).set('X-Forwarded-For', ip).send(body);
 
 function extractCookie(res) {
   const header = res.headers['set-cookie']?.[0];
   return header ? header.split(';')[0] : '';
 }
 
-function captureCodeFromMail(t) {
-  let lastMail = null;
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
-    const payload = JSON.parse(init.body);
-    lastMail = { url, payload, code: payload.text.match(/(\d{6})/)?.[1] };
-    return { ok: true, status: 200, body: { cancel: async () => {} } };
-  });
-  return () => lastMail;
-}
-
-test('auth API routes cover registration, verification, initial password, login, staff, session, logout, and rate limits', async t => {
+test('auth API routes cover direct register, reset username/password, login, staff, session, logout, and rate limits', async t => {
   await connectMemoryDb();
   t.after(async () => {
     await disconnectMemoryDb();
@@ -30,34 +24,24 @@ test('auth API routes cover registration, verification, initial password, login,
   });
   t.beforeEach(async () => {
     await clearMemoryDb();
-    resetTestEnv({
-      RESEND_API_KEY: 'dummy-resend-key',
-      MAIL_FROM: 'noreply@example.test',
-    });
+    resetTestEnv();
   });
 
-  await t.test('POST /api/auth/code validates inputs and rejects duplicates', async st => {
-    const getMail = captureCodeFromMail(st);
-
-    // Invalid mode / email
-    assert.equal((await request(app).post('/api/auth/code').send({ mode: 'bad', email: 'a@example.test' })).status, 400);
-    assert.equal((await request(app).post('/api/auth/code').send({ mode: 'register', email: 'not-an-email' })).status, 400);
-
-    // Invalid registration fields
-    assert.equal((await request(app).post('/api/auth/code').send({
-      mode: 'register', email: 'v1@example.test', username: 'ab', mobile: '+12025550123', password: 'valid-password',
+  await t.test('POST /api/auth/register validates inputs and rejects duplicates', async () => {
+    assert.equal((await request(app).post('/api/auth/register').send({ email: 'not-an-email' })).status, 400);
+    assert.equal((await request(app).post('/api/auth/register').send({
+      email: 'v1@example.test', username: 'ab', mobile: '+12025550123', password: 'valid-password',
     })).status, 400);
-    assert.equal((await request(app).post('/api/auth/code').send({
-      mode: 'register', email: 'v2@example.test', username: 'validuser', mobile: '123', password: 'valid-password',
+    assert.equal((await request(app).post('/api/auth/register').send({
+      email: 'v2@example.test', username: 'validuser', mobile: '123', password: 'valid-password',
     })).status, 400);
-    assert.equal((await request(app).post('/api/auth/code').send({
-      mode: 'register', email: 'v3@example.test', username: 'validuser', mobile: '+12025550123', password: 'short',
+    assert.equal((await request(app).post('/api/auth/register').send({
+      email: 'v3@example.test', username: 'validuser', mobile: '+12025550123', password: 'short',
     })).status, 400);
-    assert.equal((await request(app).post('/api/auth/code').send({
-      mode: 'register', email: 'v4@example.test', username: 'validuser', mobile: '+12025550123', password: 'x'.repeat(73),
+    assert.equal((await request(app).post('/api/auth/register').send({
+      email: 'v4@example.test', username: 'validuser', mobile: '+12025550123', password: 'x'.repeat(73),
     })).status, 400);
 
-    // Duplicate email / username returns 409
     await Account.create({
       email: 'taken@example.test',
       username: 'takenuser',
@@ -65,76 +49,37 @@ test('auth API routes cover registration, verification, initial password, login,
       passwordHash: await bcrypt.hash('existing-pass', 4),
       emailVerifiedAt: new Date(),
     });
-    assert.equal((await request(app).post('/api/auth/code').send({
-      mode: 'register', email: 'taken@example.test', username: 'newname', mobile: '+12025550123', password: 'valid-password',
+    assert.equal((await request(app).post('/api/auth/register').send({
+      email: 'taken@example.test', username: 'newname', mobile: '+12025550123', password: 'valid-password',
     })).status, 409);
-    assert.equal((await request(app).post('/api/auth/code').send({
-      mode: 'register', email: 'fresh@example.test', username: 'takenuser', mobile: '+12025550123', password: 'valid-password',
+    assert.equal((await request(app).post('/api/auth/register').send({
+      email: 'fresh@example.test', username: 'takenuser', mobile: '+12025550123', password: 'valid-password',
     })).status, 409);
-
-    // Initial mode for unknown or already-configured account returns generic 200 without sending email
-    const unknownInit = await request(app).post('/api/auth/code').send({ mode: 'initial', email: 'ghost@example.test' });
-    assert.equal(unknownInit.status, 200);
-    assert.match(unknownInit.body.challengeId, /^[a-f0-9]{48}$/);
-    assert.equal(getMail(), null);
-
-    const existingInit = await request(app).post('/api/auth/code').send({ mode: 'initial', email: 'taken2@example.test' });
-    assert.equal(existingInit.status, 200);
-    assert.equal(getMail(), null);
   });
 
-  await t.test('POST /api/auth/code rolls back challenge and returns 503 if mail delivery fails', async st => {
-    st.mock.method(globalThis, 'fetch', async () => ({
-      ok: false, status: 500, body: { cancel: async () => {} },
-    }));
-    const res = await request(app).post('/api/auth/code').send({
-      mode: 'register', email: 'mailfail@example.test', username: 'mailfail', mobile: '+12025550123', password: 'valid-password',
-    });
-    assert.equal(res.status, 503);
-    assert.equal(await Challenge.countDocuments({ email: 'mailfail@example.test' }), 0);
-  });
-
-  await t.test('POST /api/auth/code enforces per-email rate limit (429)', async st => {
-    captureCodeFromMail(st);
+  await t.test('POST /api/auth/register enforces per-email rate limit (429)', async () => {
     const body = {
-      mode: 'register', email: 'ratelimit@example.test', username: 'ratelim', mobile: '+12025550123', password: 'valid-password',
+      email: 'ratelimit@example.test', username: 'ratelim', mobile: '+12025550123', password: 'valid-password',
     };
-    assert.equal((await request(app).post('/api/auth/code').send(body)).status, 200);
-    assert.equal((await request(app).post('/api/auth/code').send(body)).status, 200);
-    assert.equal((await request(app).post('/api/auth/code').send(body)).status, 200);
-    assert.equal((await request(app).post('/api/auth/code').send(body)).status, 429);
+    assert.equal((await request(app).post('/api/auth/register').send(body)).status, 200);
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await request(app).post('/api/auth/register').send(body)).status, 409);
+    }
+    assert.equal((await request(app).post('/api/auth/register').send(body)).status, 429);
   });
 
-  await t.test('register -> verify -> session -> login -> logout full flow', async st => {
-    const getMail = captureCodeFromMail(st);
-
-    const codeRes = await request(app).post('/api/auth/code').send({
-      mode: 'register', email: 'Alice@Example.test', username: 'Alice', mobile: '+12025550123', password: 'alice-password',
+  await t.test('register -> session -> login -> logout full flow without email verification', async () => {
+    const regRes = await request(app).post('/api/auth/register').send({
+      email: 'Alice@Example.test', username: 'Alice', mobile: '+12025550123', password: 'alice-password',
     });
-    assert.equal(codeRes.status, 200);
-    assert.equal(codeRes.headers['cache-control'], 'no-store');
-    const { challengeId } = codeRes.body;
-    const mail = getMail();
-    assert.equal(mail.payload.to[0], 'alice@example.test');
-    assert.ok(mail.code);
-
-    // Invalid code format
-    assert.equal((await request(app).post('/api/auth/verify').send({ challengeId: 'bad', code: mail.code })).status, 400);
-    assert.equal((await request(app).post('/api/auth/verify').send({ challengeId, code: 'abc' })).status, 400);
-
-    // Wrong code
-    const wrongCode = mail.code === '000000' ? '111111' : '000000';
-    assert.equal((await request(app).post('/api/auth/verify').send({ challengeId, code: wrongCode })).status, 400);
-
-    // Right code verifies and signs in
-    const verifyRes = await request(app).post('/api/auth/verify').send({ challengeId, code: mail.code });
-    assert.equal(verifyRes.status, 200);
-    assert.deepEqual(verifyRes.body, { role: 'customer', username: 'alice' });
-    const cookie = extractCookie(verifyRes);
+    assert.equal(regRes.status, 200);
+    assert.equal(regRes.headers['cache-control'], 'no-store');
+    assert.deepEqual(regRes.body, { role: 'customer', username: 'alice' });
+    const cookie = extractCookie(regRes);
     assert.ok(cookie.startsWith('arobix_session='));
 
-    // Reusing challenge fails (deleted after verification)
-    assert.equal((await request(app).post('/api/auth/verify').send({ challengeId, code: mail.code })).status, 400);
+    const stored = await Account.findOne({ email: 'alice@example.test' });
+    assert.ok(stored.emailVerifiedAt instanceof Date);
 
     // GET /session works with cookie, 401 without
     const sessionRes = await request(app).get('/api/auth/session').set('Cookie', cookie);
@@ -152,51 +97,83 @@ test('auth API routes cover registration, verification, initial password, login,
     // Logout deletes session and clears cookie
     const logoutRes = await request(app).post('/api/auth/logout').set('Cookie', extractCookie(loginRes));
     assert.equal(logoutRes.status, 204);
-    assert.equal(await Session.countDocuments({}), 1); // original session still exists until its own logout
+    assert.equal(await Session.countDocuments({}), 1);
     assert.equal((await request(app).get('/api/auth/session').set('Cookie', extractCookie(loginRes))).status, 401);
   });
 
-  await t.test('POST /api/auth/verify supports initial password setup and enforces attempt/expiry limits', async st => {
-    const getMail = captureCodeFromMail(st);
-    await Account.create({ email: 'preset@example.test', username: 'presetuser', passwordHash: '' });
+  await t.test('POST /api/auth/reset validates input, handles 404/409, revokes old sessions, and updates credentials', async () => {
+    await Account.create({
+      email: 'other@example.test',
+      username: 'otheruser',
+      passwordHash: await bcrypt.hash('other-password', 4),
+      emailVerifiedAt: new Date(),
+    });
+    const regRes = await request(app).post('/api/auth/register').send({
+      email: 'resetme@example.test', username: 'oldname', mobile: '+12025550123', password: 'old-password',
+    });
+    const oldCookie = extractCookie(regRes);
 
-    const codeRes = await request(app).post('/api/auth/code').send({ mode: 'initial', email: 'preset@example.test' });
-    assert.equal(codeRes.status, 200);
-    const { challengeId } = codeRes.body;
-    const { code } = getMail();
+    // Validation errors
+    assert.equal((await request(app).post('/api/auth/reset').send({
+      email: 'bad', username: 'newname', password: 'new-password',
+    })).status, 400);
+    assert.equal((await request(app).post('/api/auth/reset').send({
+      email: 'resetme@example.test', username: 'ab', password: 'new-password',
+    })).status, 400);
+    assert.equal((await request(app).post('/api/auth/reset').send({
+      email: 'resetme@example.test', username: 'newname', password: 'short',
+    })).status, 400);
 
-    // Weak password returns 400 (note: consumes an attempt; tracked in prograss.md)
-    assert.equal((await request(app).post('/api/auth/verify').send({ challengeId, code, password: 'short' })).status, 400);
+    // Unknown email returns 404
+    assert.equal((await request(app).post('/api/auth/reset').send({
+      email: 'missing@example.test', username: 'newname', password: 'new-password',
+    })).status, 404);
 
-    // Valid password sets password and signs in
-    const okRes = await request(app).post('/api/auth/verify').send({ challengeId, code, password: 'new-strong-password' });
-    assert.equal(okRes.status, 200);
-    assert.deepEqual(okRes.body, { role: 'customer', username: 'presetuser' });
+    // Username already used by another account returns 409
+    assert.equal((await request(app).post('/api/auth/reset').send({
+      email: 'resetme@example.test', username: 'otheruser', password: 'new-password',
+    })).status, 409);
 
-    const saved = await Account.findOne({ username: 'presetuser' });
-    assert.ok(saved.emailVerifiedAt instanceof Date);
-    assert.ok(await bcrypt.compare('new-strong-password', saved.passwordHash));
+    // Valid reset updates username & password, clears old session, and signs into new session
+    const resetRes = await request(app).post('/api/auth/reset').send({
+      email: 'RESETME@example.test', username: 'NewName', password: 'new-strong-password',
+    });
+    assert.equal(resetRes.status, 200);
+    assert.deepEqual(resetRes.body, { role: 'customer', username: 'newname' });
+    const newCookie = extractCookie(resetRes);
+
+    assert.equal((await request(app).get('/api/auth/session').set('Cookie', oldCookie)).status, 401);
+    assert.equal((await request(app).get('/api/auth/session').set('Cookie', newCookie)).status, 200);
+    assert.equal((await request(app).post('/api/auth/login').send({ username: 'oldname', password: 'old-password' })).status, 401);
+    assert.equal((await request(app).post('/api/auth/login').send({ username: 'newname', password: 'new-strong-password' })).status, 200);
+  });
+
+  await t.test('POST /api/auth/reset enforces per-email rate limit (429)', async () => {
+    const body = { email: 'resetlimit@example.test', username: 'validname', password: 'valid-password' };
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await request(app).post('/api/auth/reset').send(body)).status, 404);
+    }
+    assert.equal((await request(app).post('/api/auth/reset').send(body)).status, 429);
   });
 
   await t.test('POST /api/auth/login enforces per-username rate limit (429)', async () => {
+    const ip = `10.0.0.${nextIpOctet++}`;
     for (let i = 0; i < 10; i++) {
-      assert.equal((await request(app).post('/api/auth/login').send({ username: 'bruteuser', password: 'wrong-password' })).status, 401);
+      assert.equal((await postAs(ip, '/api/auth/login', { username: 'bruteuser', password: 'wrong-password' })).status, 401);
     }
-    assert.equal((await request(app).post('/api/auth/login').send({ username: 'bruteuser', password: 'wrong-password' })).status, 429);
+    assert.equal((await postAs(ip, '/api/auth/login', { username: 'bruteuser', password: 'wrong-password' })).status, 429);
   });
 
   await t.test('POST /api/auth/staff checks password and configuration', async () => {
-    // Missing ADMIN_PASSWORD returns 503
+    const ip = `10.0.0.${nextIpOctet++}`;
     process.env.ADMIN_PASSWORD = '';
-    assert.equal((await request(app).post('/api/auth/staff').send({ password: 'anything' })).status, 503);
+    assert.equal((await postAs(ip, '/api/auth/staff', { password: 'anything' })).status, 503);
 
-    // Wrong password returns 401
     process.env.ADMIN_PASSWORD = 'correct-staff-password';
-    assert.equal((await request(app).post('/api/auth/staff').send({ password: 'wrong-password' })).status, 401);
-    assert.equal((await request(app).post('/api/auth/staff').send({})).status, 401);
+    assert.equal((await postAs(ip, '/api/auth/staff', { password: 'wrong-password' })).status, 401);
+    assert.equal((await postAs(ip, '/api/auth/staff', {})).status, 401);
 
-    // Correct password creates staff session
-    const res = await request(app).post('/api/auth/staff').send({ password: 'correct-staff-password' });
+    const res = await postAs(ip, '/api/auth/staff', { password: 'correct-staff-password' });
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, { role: 'staff', username: 'ARobiX staff' });
     const sessionRes = await request(app).get('/api/auth/session').set('Cookie', extractCookie(res));

@@ -4,18 +4,16 @@ import { request } from './api';
 const titles = {
   login: 'Log in',
   register: 'Create account',
-  initial: 'Set up a password',
+  reset: 'Reset username and password',
 };
 
 export default function AccountAccess({ onSignIn, initialMode = 'login' }) {
   const [mode, setMode] = useState(initialMode);
-  const [challenge, setChallenge] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   function changeMode(value) {
     setMode(value);
-    setChallenge(null);
     setError('');
   }
 
@@ -25,17 +23,7 @@ export default function AccountAccess({ onSignIn, initialMode = 'login' }) {
     setError('');
     setBusy(true);
     try {
-      if (challenge) {
-        onSignIn(await request('/auth/verify', {
-          method: 'POST', body: { ...fields, challengeId: challenge.id },
-        }));
-      } else if (mode === 'register' || mode === 'initial') {
-        const result = await request('/auth/code', { method: 'POST', body: { ...fields, mode } });
-        if (result.role === 'customer') onSignIn(result);
-        else setChallenge({ id: result.challengeId, email: fields.email });
-      } else {
-        onSignIn(await request('/auth/' + mode, { method: 'POST', body: fields }));
-      }
+      onSignIn(await request('/auth/' + mode, { method: 'POST', body: fields }));
     } catch (error) {
       setError(error.message);
     } finally {
@@ -43,7 +31,7 @@ export default function AccountAccess({ onSignIn, initialMode = 'login' }) {
     }
   }
 
-  const isNewPassword = mode === 'register' || mode === 'initial';
+  const isNewPassword = mode === 'register' || mode === 'reset';
   return (
     <main className="access">
       <section className="access-panel" aria-labelledby="account-title">
@@ -55,33 +43,24 @@ export default function AccountAccess({ onSignIn, initialMode = 'login' }) {
             <strong>Log in</strong><span>Existing account</span>
           </button>
         </div>
-        <h1 id="account-title">{challenge ? 'Verify your email' : titles[mode]}</h1>
-        {challenge && (
-          <p>Enter the six-digit code sent to <strong>{challenge.email}</strong>. The code is valid for 10 minutes.</p>
-        )}
-        <form className="account-form" data-mode={challenge ? 'verify' : mode} key={challenge ? 'verify' : mode} onSubmit={submit}>
-          {challenge && <label>Verification code<input name="code" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{6}" maxLength={6} /></label>}
-          {!challenge && isNewPassword && <label>Email address<input name="email" type="email" autoComplete="email" required maxLength={254} /></label>}
-          {!challenge && mode === 'register' && <label>Mobile number<input name="mobile" type="tel" autoComplete="tel" required maxLength={25} /></label>}
-          {!challenge && (mode === 'login' || mode === 'register') && <label>Username<input name="username" autoComplete="username" required maxLength={40} /></label>}
-          {((!challenge && mode !== 'initial') || (challenge && mode === 'initial')) && (
-            <label>Password
-              <input name="password" type="password" autoComplete={isNewPassword ? 'new-password' : 'current-password'} minLength={isNewPassword ? 8 : undefined} required />
-            </label>
-          )}
+        <h1 id="account-title">{titles[mode]}</h1>
+        <form className="account-form" data-mode={mode} key={mode} onSubmit={submit}>
+          {isNewPassword && <label>Email address<input name="email" type="email" autoComplete="email" required maxLength={254} /></label>}
+          {mode === 'register' && <label>Mobile number<input name="mobile" type="tel" autoComplete="tel" required maxLength={25} /></label>}
+          <label>{mode === 'reset' ? 'New username' : 'Username'}<input name="username" autoComplete="username" required maxLength={40} /></label>
+          <label>{mode === 'reset' ? 'New password' : 'Password'}
+            <input name="password" type="password" autoComplete={isNewPassword ? 'new-password' : 'current-password'} minLength={isNewPassword ? 8 : undefined} required />
+          </label>
           {error && <p className="error" role="alert">{error}</p>}
           <button className="primary" disabled={busy}>
-            {busy ? 'Please wait…' : challenge ? (mode === 'initial' ? 'Verify and set password' : 'Verify email') :
-              mode === 'register' ? 'Create account' : mode === 'initial' ? 'Send verification code' : titles[mode]}
+            {busy ? 'Please wait…' : titles[mode]}
           </button>
         </form>
-        <nav className="access-links" aria-label="Account options">
-          {challenge ? <button disabled={busy} onClick={() => changeMode(mode)}>Request a new code</button> : (
-            <>
-              {mode !== 'initial' && <button disabled={busy} onClick={() => changeMode('initial')}>Set up a password for an existing profile</button>}
-            </>
-          )}
-        </nav>
+        {mode !== 'reset' && (
+          <nav className="access-links" aria-label="Account options">
+            <button type="button" disabled={busy} onClick={() => changeMode('reset')}>Reset username and password</button>
+          </nav>
+        )}
       </section>
       <figure className="access-preview">
         <img src={(process.env.PUBLIC_URL || '') + '/demo/entry-gate.jpg'} alt="Illustrative CCTV view of people entering a monitored gate" />

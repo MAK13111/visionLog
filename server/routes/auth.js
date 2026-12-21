@@ -1,20 +1,20 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } = require('node:crypto');
-const { Account, Challenge } = require('../models/account');
-const { sendMail } = require('../services/mail');
+const { createHash, timingSafeEqual } = require('node:crypto');
+const { Account, Session } = require('../models/account');
 const { startSession, endSession, requireSession, localRegistrationEnabled } = require('../middleware/session');
 
 const router = express.Router();
-const CODE_DURATION = 10 * 60 * 1000;
+const LIMIT_WINDOW = 10 * 60 * 1000;
 const limits = new Map();
 const clean = value => typeof value === 'string' ? value.trim() : '';
+const emailValid = value => value.length <= 254 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(value);
+const usernameValid = value => /^[a-z0-9_.-]{3,40}$/.test(value);
+const mobileValid = value => /^\+?[\d ()-]{7,25}$/.test(value) && value.replace(/\D/g, '').length >= 7;
 const passwordValid = value => typeof value === 'string' && value.length >= 8 && Buffer.byteLength(value) <= 72;
-const codeDigest = (id, code) => createHmac('sha256', process.env.JWT_SECRET)
-  .update(id + ':' + code).digest('hex');
 const hash = value => createHash('sha256').update(value).digest();
 
-function exceedsLimit(key, max, windowMs = CODE_DURATION) {
+function exceedsLimit(key, max, windowMs = LIMIT_WINDOW) {
   const now = Date.now();
   if (limits.size >= 10000) {
     for (const [entry, value] of limits) {
@@ -46,93 +46,78 @@ router.use((req, res, next) => {
   next();
 });
 
-router.post('/code', async (req, res) => {
-  const { mode, password } = req.body || {};
+router.post('/register', async (req, res) => {
+  const { password } = req.body || {};
   const email = clean(req.body?.email).toLowerCase();
   const username = clean(req.body?.username).toLowerCase();
   const mobile = clean(req.body?.mobile);
-  if (!['register', 'initial'].includes(mode) ||
-      email.length > 254 || !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email)) {
+  if (!emailValid(email)) {
     return res.status(400).json({ error: 'Enter a valid email address.' });
   }
-  if (mode === 'register' && (!/^[a-z0-9_.-]{3,40}$/.test(username) ||
-      !/^\+?[\d ()-]{7,25}$/.test(mobile) || mobile.replace(/\D/g, '').length < 7 ||
-      !passwordValid(password))) {
+  if (!usernameValid(username) || !mobileValid(mobile) || !passwordValid(password)) {
     return res.status(400).json({ error: 'Enter a mobile number, a 3–40 character username, and a password of at least 8 characters and up to 72 bytes.' });
   }
-  if (exceedsLimit('email:' + email, 3)) {
-    return res.status(429).json({ error: 'Too many code requests. Try again in a few minutes.' });
+  if (exceedsLimit('register:' + email, 5)) {
+    return res.status(429).json({ error: 'Too many registration attempts. Try again in a few minutes.' });
   }
-  const existing = await Account.findOne({ email });
-  if (mode === 'register' && (existing || await Account.exists({ username }))) {
+  if (await Account.findOne({ email }) || await Account.exists({ username })) {
     return res.status(409).json({ error: 'This email or username is already registered.' });
   }
-  if (mode === 'register' && localRegistrationEnabled()) {
-    let account;
-    try {
-      account = await Account.create({
-        email, mobile, username, passwordHash: await bcrypt.hash(password, 12), localRegistration: true,
-      });
-    } catch (error) {
-      if (error.code !== 11000) throw error;
-      return res.status(409).json({ error: 'This email or username is already registered.' });
-    }
-    return signInCustomer(req, res, account);
-  }
-  const id = randomBytes(24).toString('hex');
-  if (mode === 'initial' && (!existing || existing.passwordHash)) {
-    return res.json({ challengeId: id });
-  }
-  const code = String(randomInt(100000, 1000000));
-  await Challenge.create({
-    _id: id, email, mode, digest: codeDigest(id, code), username, mobile,
-    passwordHash: mode === 'register' ? await bcrypt.hash(password, 12) : undefined,
-    expiresAt: new Date(Date.now() + CODE_DURATION),
-  });
+  let account;
   try {
-    await sendMail(email, 'ARobiX email verification', 'Your verification code is ' + code + '. It expires in 10 minutes.');
-  } catch {
-    await Challenge.deleteOne({ _id: id });
-    return res.status(503).json({ error: 'The verification email could not be sent. Please try again.' });
+    account = await Account.create({
+      email,
+      mobile,
+      username,
+      passwordHash: await bcrypt.hash(password, 12),
+      emailVerifiedAt: new Date(),
+    });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    return res.status(409).json({ error: 'This email or username is already registered.' });
   }
-  res.json({ challengeId: id });
+  return signInCustomer(req, res, account);
 });
 
-router.post('/verify', async (req, res) => {
-  const { challengeId, code, password } = req.body || {};
-  if (typeof challengeId !== 'string' || !/^[a-f0-9]{48}$/.test(challengeId) ||
-      typeof code !== 'string' || !/^\d{6}$/.test(code)) {
-    return res.status(400).json({ error: 'Enter the six-digit code from your email.' });
+router.post('/reset', async (req, res) => {
+  const { password } = req.body || {};
+  const email = clean(req.body?.email).toLowerCase();
+  const username = clean(req.body?.username).toLowerCase();
+  if (!emailValid(email)) {
+    return res.status(400).json({ error: 'Enter a valid email address.' });
   }
-  const active = { _id: challengeId, expiresAt: { $gt: new Date() }, attempts: { $lt: 5 } };
-  const challenge = await Challenge.findOneAndUpdate(active, { $inc: { attempts: 1 } });
-  const digest = codeDigest(challengeId, code);
-  if (!challenge || !timingSafeEqual(Buffer.from(digest), Buffer.from(challenge.digest))) {
-    return res.status(400).json({ error: 'That code is invalid or expired. Request a new code if needed.' });
+  if (!usernameValid(username) || !passwordValid(password)) {
+    return res.status(400).json({ error: 'Enter a 3–40 character username and a password of at least 8 characters and up to 72 bytes.' });
   }
-  if (challenge.mode === 'initial' && !passwordValid(password)) {
-    return res.status(400).json({ error: 'Enter a password of at least 8 characters and up to 72 bytes.' });
+  if (exceedsLimit('reset:' + email, 5)) {
+    return res.status(429).json({ error: 'Too many reset attempts. Try again in a few minutes.' });
   }
-  if (!await Challenge.findOneAndDelete({ _id: challengeId, digest, expiresAt: { $gt: new Date() } })) {
-    return res.status(409).json({ error: 'This code was already used. Sign in or request a new code.' });
+  const existing = await Account.findOne({ email });
+  if (!existing) {
+    return res.status(404).json({ error: 'No account was found for that email address.' });
+  }
+  if (await Account.exists({ username, _id: { $ne: existing._id } })) {
+    return res.status(409).json({ error: 'This username is already taken.' });
   }
   let account;
-  const emailVerifiedAt = new Date();
-  if (challenge.mode === 'register') {
-    try {
-      account = await Account.create({ email: challenge.email, username: challenge.username,
-        mobile: challenge.mobile, passwordHash: challenge.passwordHash, emailVerifiedAt });
-    } catch (error) {
-      if (error.code !== 11000) throw error;
-      return res.status(409).json({ error: 'This email or username is already registered.' });
-    }
-  } else {
-    account = await Account.findOneAndUpdate({
-      email: challenge.email,
-      $or: [{ passwordHash: null }, { passwordHash: '' }],
-    }, { passwordHash: await bcrypt.hash(password, 12), emailVerifiedAt });
-    if (!account) return res.status(409).json({ error: 'This account already has a password.' });
+  try {
+    account = await Account.findOneAndUpdate(
+      { _id: existing._id },
+      {
+        $set: {
+          username,
+          passwordHash: await bcrypt.hash(password, 12),
+          emailVerifiedAt: existing.emailVerifiedAt || new Date(),
+          localRegistration: false,
+        },
+      },
+      { returnDocument: 'after' },
+    );
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    return res.status(409).json({ error: 'This username is already taken.' });
   }
+  await Session.deleteMany({ customerId: account._id });
   return signInCustomer(req, res, account);
 });
 
