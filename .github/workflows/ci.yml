@@ -84,3 +84,19 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  docker:
+    name: Docker Build
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build Docker image
+        run: docker build -t arobix-portal:ci .
+
+      - name: Verify FFmpeg and no .env files in image
+        run: |
+          docker run --rm --entrypoint ffmpeg arobix-portal:ci -hide_banner -version | head -n 1
+          docker run --rm --entrypoint sh arobix-portal:ci -c 'test -z "$(find /app -name ".env*")"'

@@ -1,0 +1,40 @@
+# Version control and CI
+.git
+.github
+.gitignore
+
+# Secrets and local environment files (never copy into build context)
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Dependencies and local build/test artifacts
+node_modules
+**/node_modules
+build
+**/build
+dist
+**/dist
+coverage
+**/coverage
+
+# Tests, tooling, and non-runtime files
+server/test
+server/scripts
+server/eslint.config.js
+client/src/*.test.js
+client/src/setupTests.js
+client/src/setupProxy.js
+scripts
+docs
+changes
+design-system
+*.md
+**/*.md
+*.log
+**/*.log
+.DS_Store
+**/.DS_Store
+Dockerfile
+.dockerignore
